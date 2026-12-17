@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Page Screenshot Checker</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  textarea, input[type=text] { width: 100%; box-sizing: border-box; padding: .6rem; font: inherit; margin: .25rem 0 .75rem; }
+  textarea { height: 90px; }
+  button { padding: .6rem 1.1rem; font: inherit; cursor: pointer; margin-right: .5rem; }
+  .clean { background: #f1f5f9; padding: .6rem; border-radius: 6px; word-break: break-all; font-family: monospace; font-size: .9rem; }
+  .status { margin: 1rem 0; color: #555; }
+  .error { color: #b00020; }
+  img { max-width: 100%; border: 1px solid #ccc; margin-top: 1rem; }
+  small { color: #666; }
+  details { margin-top: 2rem; }
+  code { background: #f1f5f9; padding: 2px 4px; border-radius: 3px; word-break: break-all; }
+</style>
+</head>
+<body>
+<h1>Page Screenshot Checker</h1>
+
+<label for="raw"><b>Paste URL</b> (subscribe/redirect links are fine)</label>
+<textarea id="raw" placeholder="https://www.adelaidenow.com.au/subscribe/news/1/?...&dest=https%3A%2F%2F..."></textarea>
+
+<p><b>Cleaned URL:</b></p>
+<div class="clean" id="clean">—</div>
+
+<p style="margin-top:1rem">
+  <label for="key"><b>PageSpeed API key</b> <small>(optional, saved in your browser; avoids rate-limit errors)</small></label>
+  <input type="text" id="key" placeholder="AIza...">
+</p>
+
+<button id="go">Show screenshot</button>
+<button id="rrt">Open in Rich Results Test</button>
+
+<div class="status" id="status"></div>
+<div id="out"></div>
+
+<details>
+  <summary>Bookmarklet (for use on the page you're viewing)</summary>
+  <p>Drag this to your bookmarks bar. On any page, including the subscribe redirect page, it cleans the URL and opens the Rich Results Test with it pre-filled:</p>
+  <p><a id="bm" href="#">Rich Results Test (clean URL)</a></p>
+  <p><small>Code: <code id="bmcode"></code></small></p>
+</details>
+
+<script>
+const $ = id => document.getElementById(id);
+const PARAMS = ['dest', 'destination', 'url', 'redirect', 'redirect_uri', 'return', 'returnUrl', 'next'];
+
+function unwrap(input) {
+  let s = (input || '').trim();
+  for (let i = 0; i < 5; i++) {          // handle nested redirects
+    let u;
+    try { u = new URL(s); } catch { return s; }
+    let next = null;
+    for (const p of PARAMS) {
+      const v = u.searchParams.get(p);
+      if (v && /^https?:\/\//i.test(v)) { next = v; break; }
+    }
+    if (!next) return s;
+    s = next;
+  }
+  return s;
+}
+
+function refresh() { $('clean').textContent = unwrap($('raw').value) || '—'; }
+$('raw').addEventListener('input', refresh);
+
+$('key').value = localStorage.getItem('psiKey') || '';
+$('key').addEventListener('change', () => localStorage.setItem('psiKey', $('key').value.trim()));
+
+$('rrt').onclick = () => {
+  const u = unwrap($('raw').value);
+  if (!u) return;
+  window.open('https://search.google.com/test/rich-results?url=' + encodeURIComponent(u), '_blank');
+};
+
+$('go').onclick = async () => {
+  const u = unwrap($('raw').value);
+  const status = $('status'), out = $('out');
+  out.innerHTML = '';
+  if (!/^https?:\/\//i.test(u)) { status.innerHTML = '<span class="error">Enter a valid URL.</span>'; return; }
+  status.textContent = 'Fetching screenshot from Google (can take 15–40 seconds)…';
+  const key = $('key').value.trim();
+  const api = 'https://www.googleapis.com/pagespeedonline/v5/runPagespeed?strategy=mobile&category=performance&url='
+    + encodeURIComponent(u) + (key ? '&key=' + encodeURIComponent(key) : '');
+  try {
+    const r = await fetch(api);
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error?.message || r.statusText);
+    const lh = j.lighthouseResult;
+    const shot = lh.fullPageScreenshot?.screenshot?.data || lh.audits['final-screenshot']?.details?.data;
+    if (!shot) throw new Error('No screenshot returned.');
+    const finalUrl = lh.finalUrl || u;
+    status.innerHTML = 'Rendered: <code>' + finalUrl.replace(/</g, '&lt;') + '</code>';
+    out.innerHTML = '<img alt="Screenshot" src="' + shot + '">';
+  } catch (e) {
+    status.innerHTML = '<span class="error">Failed: ' + String(e.message).replace(/</g, '&lt;') + '</span>';
+  }
+};
+
+// Bookmarklet
+const bm = "javascript:(function(){var P=['dest','destination','url','redirect','redirect_uri','return','returnUrl','next'];var s=location.href;for(var i=0;i<5;i++){var u;try{u=new URL(s)}catch(e){break}var n=null;for(var j=0;j<P.length;j++){var v=u.searchParams.get(P[j]);if(v&&/^https?:\\/\\//i.test(v)){n=v;break}}if(!n)break;s=n}window.open('https://search.google.com/test/rich-results?url='+encodeURIComponent(s))})();";
+$('bm').href = bm;
+$('bmcode').textContent = bm;
+
+// Allow ?url=... prefill
+const q = new URLSearchParams(location.search).get('url');
+if (q) { $('raw').value = q; refresh(); }
+</script>
+</body>
+</html>
