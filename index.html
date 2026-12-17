@@ -84,21 +84,43 @@ $('go').onclick = async () => {
   if (!/^https?:\/\//i.test(u)) { status.innerHTML = '<span class="error">Enter a valid URL.</span>'; return; }
   status.textContent = 'Fetching screenshot from Google (can take 15–40 seconds)…';
   const key = $('key').value.trim();
-  const api = 'https://www.googleapis.com/pagespeedonline/v5/runPagespeed?strategy=mobile&category=performance&url='
-    + encodeURIComponent(u) + (key ? '&key=' + encodeURIComponent(key) : '');
-  try {
-    const r = await fetch(api);
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.error?.message || r.statusText);
-    const lh = j.lighthouseResult;
-    const shot = lh.fullPageScreenshot?.screenshot?.data || lh.audits['final-screenshot']?.details?.data;
-    if (!shot) throw new Error('No screenshot returned.');
-    const finalUrl = lh.finalUrl || u;
-    status.innerHTML = 'Rendered: <code>' + finalUrl.replace(/</g, '&lt;') + '</code>';
-    out.innerHTML = '<img alt="Screenshot" src="' + shot + '">';
-  } catch (e) {
-    status.innerHTML = '<span class="error">Failed: ' + String(e.message).replace(/</g, '&lt;') + '</span>';
+  const build = cat => 'https://www.googleapis.com/pagespeedonline/v5/runPagespeed?strategy=mobile&category='
+    + cat + '&url=' + encodeURIComponent(u) + (key ? '&key=' + encodeURIComponent(key) : '');
+
+  async function attempt(cat) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 120000);   // allow up to 2 minutes
+    try {
+      const r = await fetch(build(cat), { signal: ctl.signal });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error?.message || ('HTTP ' + r.status));
+      const lh = j.lighthouseResult;
+      const shot = lh.fullPageScreenshot?.screenshot?.data || lh.audits?.['final-screenshot']?.details?.data;
+      if (!shot) throw new Error('No screenshot returned (' + (lh.runtimeError?.message || 'unknown reason') + ')');
+      return { shot, finalUrl: lh.finalUrl || u };
+    } finally { clearTimeout(timer); }
   }
+
+  const tries = ['seo', 'seo', 'performance'];   // lighter run first, then retry, then full run
+  let lastErr;
+  for (let i = 0; i < tries.length; i++) {
+    status.textContent = 'Fetching screenshot from Google (attempt ' + (i + 1) + ' of ' + tries.length + ', can take up to a minute)…';
+    try {
+      const { shot, finalUrl } = await attempt(tries[i]);
+      status.innerHTML = 'Rendered: <code>' + finalUrl.replace(/</g, '&lt;') + '</code>';
+      out.innerHTML = '<img alt="Screenshot" src="' + shot + '">';
+      return;
+    } catch (e) {
+      lastErr = e.name === 'AbortError' ? new Error('Timed out after 2 minutes') : e;
+      console.warn('Attempt', i + 1, 'failed:', e);
+    }
+  }
+  const msg = String(lastErr.message).replace(/</g, '&lt;');
+  status.innerHTML = '<span class="error">Failed: ' + msg + '</span><br><small>'
+    + (msg === 'Failed to fetch'
+      ? 'Network-level failure: check the key is pasted correctly (no spaces), the PageSpeed Insights API is enabled for its project, the page is opened in a normal browser tab (not a preview), and no extension is blocking googleapis.com.'
+      : 'Google reported this error while rendering the page. Try again, or test a simple URL such as https://example.com to confirm your key works.')
+    + '</small>';
 };
 
 // Bookmarklet
